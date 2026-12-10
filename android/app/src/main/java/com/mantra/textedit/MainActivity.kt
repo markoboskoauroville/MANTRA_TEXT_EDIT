@@ -80,6 +80,7 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("session", Context.MODE_PRIVATE) }
     private val ui = Handler(Looper.getMainLooper())
     private val refind = Runnable { runFind(false) }
+    private val autosave = Runnable { store() }   // v3: what is open is written a second after every change, so a killed app loses nothing
     private val docDir by lazy { File(filesDir, "docs").apply { mkdirs() } }
 
     private val BG = 0xFF282C34.toInt()
@@ -245,6 +246,7 @@ class MainActivity : Activity() {
                 if (!doc().modified) { doc().modified = true; buildTabs() }
                 bar()
                 ui.removeCallbacks(refind); ui.postDelayed(refind, 250)
+                ui.removeCallbacks(autosave); ui.postDelayed(autosave, 1000)
             }
         })
 
