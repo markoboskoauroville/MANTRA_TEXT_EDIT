@@ -59,9 +59,16 @@ class MainActivity : Activity() {
     private lateinit var replField: EditText
     private lateinit var countView: TextView
     private lateinit var fab: ImageButton
+    private lateinit var keyRow: LinearLayout
+    private lateinit var ctrlKey: TextView
+    private lateinit var shiftKey: TextView
+    private lateinit var undoKey: ImageButton
+    private lateinit var redoKey: ImageButton
+    private lateinit var saveDot: TextView
+    private var ctrlOn = false
     private var editMode = true
     private var fontSp = 15f
-    private var findShown = true
+    private var findShown = false
     private var optCase = false
     private var optWord = false
     private var optRegex = false
@@ -129,9 +136,9 @@ class MainActivity : Activity() {
         scroll.addView(edit, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         mid.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         fab = ImageButton(this).apply {
-            setImageResource(R.drawable.ic_close); contentDescription = "Close search"
+            setImageResource(R.drawable.ic_close); contentDescription = "Open or close search"
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(BAR); setStroke(dp(1), FG) }
-            setOnClickListener { showFind(false) }
+            setOnClickListener { showFind(!findShown) }
         }
         mid.addView(fab, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(14), dp(14)) })
         root.addView(mid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -168,6 +175,32 @@ class MainActivity : Activity() {
         findPanel.addView(r1); findPanel.addView(r2)
         root.addView(findPanel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
+        // the key row: the collapsed state of the search view
+        keyRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(BAR) }
+        fun cell(v: View) = keyRow.addView(v, LinearLayout.LayoutParams(0, dp(52), 1f))
+        fun key(t: String, f: () -> Unit) = TextView(this).apply {
+            text = t; setTextColor(FG); textSize = 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; pressable(this); setOnClickListener { f() }
+        }
+        ctrlKey = key("CTRL") { ctrlOn = !ctrlOn; if (ctrlOn) toast("CTRL, then a letter: A C X V Z Y S F"); bar() }
+        cell(ctrlKey)
+        cell(icon(R.drawable.ic_tab, "Tab") { if (!locked()) { edit.requestFocus(); val a = minOf(edit.selectionStart, edit.selectionEnd).coerceAtLeast(0); val b = maxOf(edit.selectionStart, edit.selectionEnd).coerceAtLeast(a); edit.text.replace(a, b, "\t") } })
+        shiftKey = key("SHFT") {
+            edit.shiftOn = !edit.shiftOn
+            if (edit.shiftOn) { edit.shiftAnchor = minOf(edit.selectionStart, edit.selectionEnd).coerceAtLeast(0); toast("SHFT: tap where the selection ends") }
+            bar()
+        }
+        cell(shiftKey)
+        undoKey = icon(R.drawable.ic_undo, "Undo") { undo() }; cell(undoKey)
+        redoKey = icon(R.drawable.ic_redo, "Redo") { redo() }; cell(redoKey)
+        cell(icon(R.drawable.ic_search, "Search") { showFind(true); findField.requestFocus(); (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(findField, 0) })
+        val saveCell = FrameLayout(this)
+        saveCell.addView(icon(R.drawable.ic_save, "Save") { save(false) }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        saveDot = TextView(this).apply { text = "\u25CF"; textSize = 8f; setTextColor(0xFFF5C518.toInt()) }
+        saveCell.addView(saveDot, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(4), dp(10), 0) })
+        cell(saveCell)
+        cell(key("ESC") { escape() })
+        root.addView(keyRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
         // nothing of the app sits under Android's own bars, the camera hole or the keyboard
         root.setOnApplyWindowInsetsListener { v, i ->
             if (Build.VERSION.SDK_INT >= 30) {
@@ -190,6 +223,16 @@ class MainActivity : Activity() {
                 if (undoing) { changed = true; return }
                 val ins = s.subSequence(st, st + c).toString()
                 if (ins == pendingRemoved) return
+                if (ctrlOn && ins.length == pendingRemoved.length + 1 && ins.startsWith(pendingRemoved)) {
+                    ctrlOn = false; bar()
+                    val at = st + ins.length - 1; val ch = ins.last().lowercaseChar()
+                    ui.post {
+                        switching = true; apply(at, (at + 1).coerceAtMost(edit.text.length), ""); switching = false
+                        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).restartInput(edit)
+                        command(ch)
+                    }
+                    return
+                }
                 changed = true
                 val d = doc(); val last = d.undo.lastOrNull()
                 if (last != null && pendingRemoved.isEmpty() && last.removed.isEmpty() && ins.length == 1 && !ins[0].isWhitespace() && st == last.start + last.inserted.length) last.inserted += ins
@@ -200,6 +243,7 @@ class MainActivity : Activity() {
                 if (switching || !changed) return
                 changed = false
                 if (!doc().modified) { doc().modified = true; buildTabs() }
+                bar()
                 ui.removeCallbacks(refind); ui.postDelayed(refind, 250)
             }
         })
@@ -215,6 +259,7 @@ class MainActivity : Activity() {
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); keep(); handle(i); show(cur) }
     override fun onResume() { super.onResume(); AppUpdater.resume(this) }
     override fun onPause() { super.onPause(); store() }
+    override fun onStop() { super.onStop(); store() }
 
     // ---- the documents ----
 
@@ -248,7 +293,40 @@ class MainActivity : Activity() {
         titleView.text = d.name
         subView.text = d.uri?.let { Uri.decode(Uri.parse(it).lastPathSegment ?: it) } ?: "New file"
         buildTabs()
+        bar()
         runFind(false)
+    }
+
+    /** The key row shows what is armed, what can be undone and whether the text is saved. */
+    private fun bar() {
+        if (docs.isEmpty() || cur !in docs.indices) return
+        ctrlKey.setTextColor(if (ctrlOn) ACCENT else FG)
+        shiftKey.setTextColor(if (edit.shiftOn) ACCENT else FG)
+        undoKey.alpha = if (doc().undo.isEmpty()) 0.35f else 1f
+        redoKey.alpha = if (doc().redo.isEmpty()) 0.35f else 1f
+        saveDot.visibility = if (doc().modified) View.VISIBLE else View.INVISIBLE
+    }
+
+    private fun command(ch: Char) {
+        when (ch) {
+            'a' -> { edit.requestFocus(); edit.selectAll() }
+            'c' -> edit.onTextContextMenuItem(android.R.id.copy)
+            'x' -> edit.onTextContextMenuItem(android.R.id.cut)
+            'v' -> edit.onTextContextMenuItem(android.R.id.pasteAsPlainText)
+            'z' -> undo()
+            'y' -> redo()
+            's' -> save(false)
+            'f' -> showFind(true)
+            else -> toast("CTRL+${ch.uppercaseChar()} does nothing here")
+        }
+    }
+
+    private fun escape() {
+        ctrlOn = false; edit.shiftOn = false
+        if (findShown) showFind(false)
+        val p = edit.selectionEnd.coerceAtLeast(0); edit.setSelection(p)
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(edit.windowToken, 0)
+        bar()
     }
 
     private fun switchTo(i: Int) { if (i == cur) return; keep(); show(i) }
@@ -348,7 +426,7 @@ class MainActivity : Activity() {
     private fun save(asNew: Boolean) {
         keep()
         val d = doc()
-        if (!asNew && d.uri != null && write(Uri.parse(d.uri), d.text)) { d.modified = false; buildTabs(); toast("Saved"); return }
+        if (!asNew && d.uri != null && write(Uri.parse(d.uri), d.text)) { d.modified = false; buildTabs(); bar(); toast("Saved"); return }
         saveAsId = d.id
         val name = if (d.name.contains('.')) d.name else d.name + ".txt"
         @Suppress("DEPRECATION")
@@ -474,7 +552,7 @@ class MainActivity : Activity() {
         if (d.undo.isEmpty()) { toast("Nothing to undo"); return }
         val e = d.undo.removeAt(d.undo.size - 1)
         undoing = true; apply(e.start, e.start + e.inserted.length, e.removed); undoing = false
-        edit.setSelection((e.start + e.removed.length).coerceAtMost(edit.text.length)); d.redo.add(e)
+        edit.setSelection((e.start + e.removed.length).coerceAtMost(edit.text.length)); d.redo.add(e); bar()
     }
 
     private fun redo() {
@@ -483,7 +561,7 @@ class MainActivity : Activity() {
         if (d.redo.isEmpty()) { toast("Nothing to redo"); return }
         val e = d.redo.removeAt(d.redo.size - 1)
         undoing = true; apply(e.start, e.start + e.removed.length, e.inserted); undoing = false
-        edit.setSelection((e.start + e.inserted.length).coerceAtMost(edit.text.length)); d.undo.add(e)
+        edit.setSelection((e.start + e.inserted.length).coerceAtMost(edit.text.length)); d.undo.add(e); bar()
     }
 
     // ---- search ----
@@ -491,7 +569,8 @@ class MainActivity : Activity() {
     private fun showFind(on: Boolean) {
         findShown = on
         findPanel.visibility = if (on) View.VISIBLE else View.GONE
-        fab.visibility = if (on) View.VISIBLE else View.GONE
+        keyRow.visibility = if (on) View.GONE else View.VISIBLE
+        fab.setImageResource(if (on) R.drawable.ic_close else R.drawable.ic_up)
         if (!on) {
             (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(findField.windowToken, 0)
             edit.matches = emptyList(); edit.current = -1; edit.invalidate()
@@ -590,13 +669,13 @@ class MainActivity : Activity() {
             runCatching { File(docDir, d.id + ".txt").writeText(d.text) }
             a.put(JSONObject().put("id", d.id).put("name", d.name).put("uri", d.uri ?: JSONObject.NULL).put("modified", d.modified).put("sel", d.sel).put("scroll", d.scroll))
         }
-        prefs.edit().putString("docs", a.toString()).putInt("cur", cur).putBoolean("edit", editMode).putFloat("font", fontSp).putBoolean("find", findShown)
+        prefs.edit().putString("docs", a.toString()).putInt("cur", cur).putBoolean("edit", editMode).putFloat("font", fontSp).putBoolean("find2", findShown)
             .putBoolean("case", optCase).putBoolean("word", optWord).putBoolean("regex", optRegex)
             .putString("q", findField.text.toString()).putString("r", replField.text.toString()).apply()
     }
 
     private fun restore() {
-        editMode = prefs.getBoolean("edit", true); fontSp = prefs.getFloat("font", 15f); findShown = prefs.getBoolean("find", true)
+        editMode = prefs.getBoolean("edit", true); fontSp = prefs.getFloat("font", 15f); findShown = prefs.getBoolean("find2", false)
         optCase = prefs.getBoolean("case", false); optWord = prefs.getBoolean("word", false); optRegex = prefs.getBoolean("regex", false)
         runCatching {
             val a = JSONArray(prefs.getString("docs", "[]"))

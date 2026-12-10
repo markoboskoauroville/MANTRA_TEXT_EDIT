@@ -74,7 +74,15 @@ class CodeEdit(c: Context) : EditText(c) {
     fun rowStart(row: Int) = starts[row.coerceIn(0, starts.size - 1)]
     fun rowEnd(row: Int): Int = if (row + 1 < starts.size) starts[row + 1] - 1 else text.length
 
-    override fun onSelectionChanged(selStart: Int, selEnd: Int) { super.onSelectionChanged(selStart, selEnd); invalidate() }
+    /** SHFT of the key row: while on, a tap moves the END of the selection and the start stays where it was. */
+    var shiftOn = false
+    var shiftAnchor = 0
+
+    override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+        super.onSelectionChanged(selStart, selEnd)
+        if (shiftOn && selStart == selEnd && selStart != shiftAnchor && shiftAnchor in 0..length()) { setSelection(shiftAnchor, selStart); return }
+        invalidate()
+    }
 
     override fun onDraw(canvas: Canvas) {
         val l = layout
