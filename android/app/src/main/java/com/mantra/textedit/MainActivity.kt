@@ -224,11 +224,16 @@ class MainActivity : Activity() {
                 if (undoing) { changed = true; return }
                 val ins = s.subSequence(st, st + c).toString()
                 if (ins == pendingRemoved) return
-                if (ctrlOn && ins.length == pendingRemoved.length + 1 && ins.startsWith(pendingRemoved)) {
+                if (ctrlOn && (ins.length == 1 || ins.length == pendingRemoved.length + 1 && ins.startsWith(pendingRemoved))) {
+                    // CTRL + a letter from the keyboard: the letter is taken back out (a replaced selection is put back and selected again), then the command runs
                     ctrlOn = false; bar()
-                    val at = st + ins.length - 1; val ch = ins.last().lowercaseChar()
+                    val was = pendingRemoved; val grew = ins.length == was.length + 1 && ins.startsWith(was)
+                    val ch = ins.last().lowercaseChar()
                     ui.post {
-                        switching = true; apply(at, (at + 1).coerceAtMost(edit.text.length), ""); switching = false
+                        switching = true
+                        if (grew) apply(st + ins.length - 1, (st + ins.length).coerceAtMost(edit.text.length), "")
+                        else { apply(st, (st + 1).coerceAtMost(edit.text.length), was); if (was.isNotEmpty()) edit.setSelection(st, (st + was.length).coerceAtMost(edit.text.length)) }
+                        switching = false
                         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).restartInput(edit)
                         command(ch)
                     }
