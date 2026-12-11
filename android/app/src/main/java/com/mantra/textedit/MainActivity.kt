@@ -65,6 +65,8 @@ class MainActivity : Activity() {
     private lateinit var undoKey: ImageButton
     private lateinit var redoKey: ImageButton
     private lateinit var saveDot: TextView
+    private lateinit var speakKey: ImageButton
+    private val speaker by lazy { Speaker(cacheDir) }
     private var ctrlOn = false
     private var editMode = true
     private var fontSp = 15f
@@ -199,6 +201,10 @@ class MainActivity : Activity() {
         saveDot = TextView(this).apply { text = "\u25CF"; textSize = 8f; setTextColor(0xFFF5C518.toInt()) }
         saveCell.addView(saveDot, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(4), dp(10), 0) })
         cell(saveCell)
+        // v5: read aloud with Marko's voice server; long press = voice and key
+        speakKey = icon(R.drawable.ic_speak, "Read aloud") { readAloud() }
+        speakKey.setOnLongClickListener { voiceMenu(it); true }
+        cell(speakKey)
         cell(key("ESC") { escape() })
         root.addView(keyRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
@@ -246,6 +252,7 @@ class MainActivity : Activity() {
                 d.redo.clear()
             }
             override fun afterTextChanged(s: Editable) {
+                if (!switching && speaker.playing) speaker.stop()   // v5: an edit moves the words: stop reading
                 if (switching || !changed) return
                 changed = false
                 if (!doc().modified) { doc().modified = true; buildTabs() }
@@ -266,6 +273,7 @@ class MainActivity : Activity() {
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); keep(); handle(i); show(cur) }
     override fun onResume() { super.onResume(); AppUpdater.resume(this) }
     override fun onPause() { super.onPause(); store() }
+    override fun onDestroy() { speaker.stop(); super.onDestroy() }
     override fun onStop() { super.onStop(); store() }
 
     // ---- the documents ----
@@ -288,6 +296,7 @@ class MainActivity : Activity() {
     }
 
     private fun show(i: Int) {
+        if (speaker.playing) speaker.stop()
         if (docs.isEmpty()) addDoc(freeName(), null, "", false)
         cur = i.coerceIn(0, docs.size - 1)
         val d = doc()
@@ -491,7 +500,7 @@ class MainActivity : Activity() {
 
     private fun moreMenu(anchor: View) {
         val m = PopupMenu(this, anchor)
-        val items = listOf("Undo", "Redo", "Search and replace", "Go to line", "Select all", "Copy all", "Paste", "Share", "Text larger", "Text smaller", "About")
+        val items = listOf("Undo", "Redo", "Search and replace", "Go to line", "Select all", "Copy all", "Paste", "Share", "Text larger", "Text smaller", "About", "Read aloud", "Voice and key")
         for ((i, s) in items.withIndex()) m.menu.add(0, i, 0, s)
         m.setOnMenuItemClickListener {
             when (it.itemId) {
@@ -506,10 +515,53 @@ class MainActivity : Activity() {
                 8 -> font(1f)
                 9 -> font(-1f)
                 10 -> about()
+                11 -> readAloud()
+                12 -> voiceMenu(anchor)
             }
             true
         }
         m.show()
+    }
+
+    // ---- v5: read aloud (Marko, 11.12.2026: "use that code and add it this my server speech abilities") ----
+    private fun voiceChoice() = prefs.getString("voice", "auto") ?: "auto"
+
+    private fun readAloud() {
+        if (speaker.playing) { speaker.stop(); return }
+        val k = prefs.getString("voiceKey", "") ?: ""
+        if (k.isEmpty()) { askKey { readAloud() }; return }
+        speaker.key = k
+        speaker.onWord = { w -> edit.spoken = w; edit.invalidate(); if (w != null) reveal(w.first) }
+        speaker.onState = { s ->
+            if (s == null) { speakKey.setImageResource(R.drawable.ic_speak); subView.text = doc().uri?.let { Uri.decode(Uri.parse(it).lastPathSegment ?: it) } ?: "New file" }
+            else { speakKey.setImageResource(R.drawable.ic_stop); subView.text = s }
+        }
+        val t = edit.text.toString()
+        val a = minOf(edit.selectionStart, edit.selectionEnd).coerceAtLeast(0); val b = maxOf(edit.selectionStart, edit.selectionEnd).coerceAtLeast(0)
+        // a selection is read as it is; otherwise from the start of the cursor's row to the end (at the very end: from the top)
+        val (from, to) = if (b > a) a to b else { val s = if (a >= t.length) 0 else edit.rowStart(TextLogic.lineOf(TextLogic.lineStarts(edit.text), a)); s to t.length }
+        speaker.start(t, from, to, voiceChoice())
+    }
+
+    private fun voiceMenu(anchor: View) {
+        val m = PopupMenu(this, anchor); val v = voiceChoice()
+        m.menu.add(0, 1, 0, "Voice: Auto (Croatian letters = Gabrijela)").setCheckable(true).isChecked = v == "auto"
+        m.menu.add(0, 2, 0, "Beatrice · English").setCheckable(true).isChecked = v == "en"
+        m.menu.add(0, 3, 0, "Gabrijela · Hrvatski").setCheckable(true).isChecked = v == "hr"
+        m.menu.add(0, 4, 0, "Voice server key…")
+        m.setOnMenuItemClickListener {
+            when (it.itemId) { 1 -> prefs.edit().putString("voice", "auto").apply(); 2 -> prefs.edit().putString("voice", "en").apply(); 3 -> prefs.edit().putString("voice", "hr").apply(); 4 -> askKey(null) }
+            if (it.itemId in 1..3) toast(it.title.toString()); true
+        }
+        m.show()
+    }
+
+    private fun askKey(then: (() -> Unit)?) {
+        val f = EditText(this).apply { hint = "Key from API / mantra_voice_vm.txt"; inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD; setText(prefs.getString("voiceKey", "")) }
+        AlertDialog.Builder(this).setTitle("Voice server key").setMessage("Your own voice server (Beatrice, Gabrijela). The key stays only on this phone.")
+            .setView(f).setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ -> val k = f.text.toString().trim(); prefs.edit().putString("voiceKey", k).apply(); if (k.isNotEmpty()) then?.invoke() }
+            .show()
     }
 
     private fun font(d: Float) { fontSp = (fontSp + d).coerceIn(9f, 30f); edit.setFont(fontSp); toast("Text size ${fontSp.toInt()}") }

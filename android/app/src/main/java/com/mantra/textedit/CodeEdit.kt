@@ -27,6 +27,8 @@ class CodeEdit(c: Context) : EditText(c) {
     var loading = false         // the app itself is changing the text
     var matches: List<IntRange> = emptyList()
     var current = -1
+    var spoken: IntRange? = null   // v5: the word the voice is saying, drawn red
+    private val spokenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE6E53935.toInt() }
     private var starts = intArrayOf(0)
     private var gutter = 0
     private var digits = 0
@@ -112,6 +114,13 @@ class CodeEdit(c: Context) : EditText(c) {
                 canvas.drawPath(path, if (i == current) curPaint else matchPaint)
             }
             canvas.restore()
+        }
+        spoken?.let { w ->
+            if (w.first >= 0 && w.last + 1 <= len) {
+                canvas.save(); canvas.translate(totalPaddingLeft.toFloat(), top.toFloat())
+                l.getSelectionPath(w.first, w.last + 1, path); canvas.drawPath(path, spokenPaint)
+                canvas.restore()
+            }
         }
         super.onDraw(canvas)
         // the numbers, one for each real line, on its first visual row
